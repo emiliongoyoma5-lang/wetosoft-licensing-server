@@ -26,3 +26,14 @@ test('license JWT includes temporal claims', () => {
   assert.match(source, /\.setNotBefore\(/);
   assert.match(source, /\.setExpirationTime\(/);
 });
+
+test('activation codes are readable and use an unambiguous alphabet', () => {
+  assert.match(source, /CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'/);
+  assert.match(source, /randomInt\(CODE_ALPHABET\.length\)/);
+  assert.match(source, /const activationCode = readableActivationCode\(\)/);
+});
+
+test('activation-code endpoint reports which field is missing', () => {
+  assert.match(source, /TENANT_REQUIRED/);
+  assert.match(source, /PLAN_REQUIRED/);
+});

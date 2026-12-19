@@ -1,6 +1,6 @@
 import { neon } from '@neondatabase/serverless';
 import { SignJWT, importJWK } from 'jose';
-import { createHash, timingSafeEqual, createPrivateKey, createPublicKey } from 'node:crypto';
+import { createHash, timingSafeEqual, createPrivateKey, createPublicKey, randomInt } from 'node:crypto';
 import { randomToken, sha256, hashPassword, verifyPassword } from './auth.mjs';
 
 const json = (statusCode, body, extra = {}) => ({
@@ -1130,15 +1130,23 @@ async function adminListTenants(event) {
   return json(200, { items: rows });
 }
 
+// Alfabeto sem caracteres ambíguos (I, L, O, 0, 1) para o código poder ser ditado ou copiado à mão.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function readableActivationCode() {
+  const group = () => Array.from({ length: 4 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('');
+  return `WS-${group()}-${group()}-${group()}-${group()}`;
+}
+
 async function adminCreateCode(event) {
   const admin = await adminSession(event, ['SUPER_ADMIN_PRINCIPAL', 'SUPER_ADMIN']);
   if (!admin) return json(401, { error: 'UNAUTHORIZED' });
   if (admin._forbidden) return json(403, { error: 'FORBIDDEN' });
 
   const input = parseBody(event);
-  if (!input?.tenantId || !input?.planCode) {
-    return json(400, { error: 'INVALID_REQUEST' });
-  }
+  if (!input?.tenantId) return json(400, { error: 'TENANT_REQUIRED' });
+  if (!input?.planCode) return json(400, { error: 'PLAN_REQUIRED' });
+  if (!UUID_RE.test(String(input.tenantId))) return json(400, { error: 'TENANT_NOT_FOUND' });
 
   const db = getDb();
   const plans = await db`
@@ -1169,7 +1177,7 @@ async function adminCreateCode(event) {
   }
 
   const expiry = new Date(start.getTime() + Number(plan.duration_days) * 86400000);
-  const activationCode = `WS-${randomToken(15).toUpperCase()}`;
+  const activationCode = readableActivationCode();
   const codeHash = hash(activationCode);
 
   /*
