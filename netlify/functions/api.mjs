@@ -181,6 +181,13 @@ async function signLicense(license, tenant, plan, installationId) {
 
   const key = await importJWK(jwk, 'EdDSA');
   const now = Math.floor(Date.now() / 1000);
+  // As consultas de ativação devolvem o id da licença como license_id (não id): aceitar ambos.
+  const licenseId = license.id ?? license.license_id;
+  if (!licenseId) {
+    const error = new Error('LICENSE_ID_MISSING');
+    error.code = 'LICENSE_ID_MISSING';
+    throw error;
+  }
 
   return new SignJWT({
     typ: 'WetoSoftLicense',
@@ -188,7 +195,7 @@ async function signLicense(license, tenant, plan, installationId) {
     company: tenant.legal_name,
     email: tenant.email,
     plan: plan.code,
-    licenseId: license.id,
+    licenseId,
     installationId,
     startsAt: new Date(license.starts_at).toISOString(),
     expiresAt: new Date(license.expires_at).toISOString(),
@@ -200,7 +207,7 @@ async function signLicense(license, tenant, plan, installationId) {
     .setIssuedAt(now)
     .setNotBefore(Math.floor(startsAtMs / 1000))
     .setExpirationTime(Math.floor(expiresAtMs / 1000))
-    .setJti(`${license.id}:${installationId}`)
+    .setJti(`${licenseId}:${installationId}`)
     .sign(key);
 }
 

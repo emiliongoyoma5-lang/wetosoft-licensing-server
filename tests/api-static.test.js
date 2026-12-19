@@ -37,3 +37,8 @@ test('activation-code endpoint reports which field is missing', () => {
   assert.match(source, /TENANT_REQUIRED/);
   assert.match(source, /PLAN_REQUIRED/);
 });
+
+test('license token always carries the license id (activation rows use license_id)', () => {
+  assert.match(source, /const licenseId = license\.id \?\? license\.license_id/);
+  assert.match(source, /setJti\(`\$\{licenseId\}:\$\{installationId\}`\)/);
+});
