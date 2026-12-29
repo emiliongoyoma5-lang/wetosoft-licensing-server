@@ -1267,6 +1267,83 @@ async function adminListLicenses(event) {
   return json(200, { items: rows });
 }
 
+const EVENT_LABELS = {
+  ADMIN_LOGIN: 'Início de sessão de administrador',
+  ADMIN_BOOTSTRAP: 'Configuração inicial do sistema',
+  ADMIN_PASSWORD_CHANGED: 'Palavra-passe alterada',
+  ADMIN_USER_CREATED: 'Conta de administrador criada',
+  CODE_CREATED: 'Código de activação gerado',
+  ACTIVATED: 'Licença activada num dispositivo',
+  REVOKED: 'Licença revogada',
+};
+const SYSTEM_VERSION = '1.9.0';
+
+// Dados reais para a Visão geral: tudo vem de contagens na base de dados, nada é simulado.
+async function adminOverview(event) {
+  const admin = await adminSession(event);
+  if (!admin) return json(401, { error: 'UNAUTHORIZED' });
+  if (!ADMIN_ROLES.includes(admin.role)) return json(403, { error: 'FORBIDDEN' });
+
+  const db = getDb();
+  const [totals] = await db`
+    SELECT
+      (SELECT count(*) FROM tenants)::int AS tenants,
+      (SELECT count(*) FROM tenants WHERE status = 'ACTIVE')::int AS tenants_active,
+      (SELECT count(*) FROM licenses WHERE status = 'ACTIVE' AND expires_at > now())::int AS licenses_active,
+      (SELECT count(*) FROM licenses WHERE status = 'EXPIRED' OR (status = 'ACTIVE' AND expires_at <= now()))::int AS licenses_expired,
+      (SELECT count(*) FROM licenses WHERE status = 'REVOKED')::int AS licenses_revoked,
+      (SELECT count(*) FROM licenses)::int AS licenses_total,
+      (SELECT count(*) FROM licenses WHERE status = 'ACTIVE' AND expires_at > now() AND expires_at <= now() + interval '30 days')::int AS expiring_30d,
+      (SELECT count(*) FROM installations WHERE status = 'ACTIVE')::int AS installations_active,
+      (SELECT count(*) FROM activation_codes WHERE status = 'UNUSED')::int AS codes_unused
+  `;
+  const byPlan = await db`
+    SELECT p.code AS plan, p.name,
+           count(*) FILTER (WHERE l.status = 'ACTIVE' AND l.expires_at > now())::int AS active,
+           count(*) FILTER (WHERE l.status = 'EXPIRED' OR (l.status = 'ACTIVE' AND l.expires_at <= now()))::int AS expired,
+           count(*) FILTER (WHERE l.status = 'REVOKED')::int AS revoked,
+           count(l.id)::int AS total
+    FROM plans p LEFT JOIN licenses l ON l.plan_id = p.id
+    GROUP BY p.code, p.name, p.duration_days ORDER BY p.duration_days
+  `;
+  const monthly = await db`
+    SELECT to_char(m, 'YYYY-MM') AS month,
+           (SELECT count(*) FROM tenants t WHERE date_trunc('month', t.created_at) = m)::int AS tenants,
+           (SELECT count(*) FROM licenses l WHERE date_trunc('month', l.created_at) = m)::int AS licenses
+    FROM generate_series(date_trunc('month', now()) - interval '5 months', date_trunc('month', now()), interval '1 month') AS m
+    ORDER BY m
+  `;
+  const recent = await recentEvents(db, 8);
+  return json(200, { totals, byPlan, monthly, recent, system: systemInfo() });
+}
+
+async function recentEvents(db, limit) {
+  const rows = await db`
+    SELECT e.id, e.event, e.created_at, t.legal_name, a.username AS admin_username
+    FROM license_events e
+    LEFT JOIN tenants t ON t.id = e.tenant_id
+    LEFT JOIN admin_users a ON a.id::text = e.metadata->>'adminUserId'
+    ORDER BY e.id DESC LIMIT ${limit}
+  `;
+  return rows.map((r) => ({
+    id: String(r.id), event: r.event, label: EVENT_LABELS[r.event] || r.event,
+    createdAt: r.created_at, tenant: r.legal_name || null, admin: r.admin_username || null,
+  }));
+}
+
+async function adminEvents(event) {
+  const admin = await adminSession(event);
+  if (!admin) return json(401, { error: 'UNAUTHORIZED' });
+  if (!ADMIN_ROLES.includes(admin.role)) return json(403, { error: 'FORBIDDEN' });
+  const db = getDb();
+  return json(200, { items: await recentEvents(db, 200) });
+}
+
+function systemInfo() {
+  const ctx = process.env.CONTEXT || (process.env.NETLIFY_DEV ? 'dev' : 'unknown');
+  return { version: SYSTEM_VERSION, environment: ctx === 'production' ? 'production' : ctx };
+}
+
 async function adminRevoke(event) {
   const admin = await adminSession(event, ['SUPER_ADMIN_PRINCIPAL', 'SUPER_ADMIN']);
   if (!admin) return json(401, { error: 'UNAUTHORIZED' });
@@ -1378,6 +1455,8 @@ export const handler = async event => {
     if (path.endsWith('/admin/tenants') && event.httpMethod === 'GET') return adminListTenants(event);
     if (path.endsWith('/admin/activation-code') && event.httpMethod === 'POST') return adminCreateCode(event);
     if (path.endsWith('/admin/licenses') && event.httpMethod === 'GET') return adminListLicenses(event);
+    if (path.endsWith('/admin/overview') && event.httpMethod === 'GET') return adminOverview(event);
+    if (path.endsWith('/admin/events') && event.httpMethod === 'GET') return adminEvents(event);
     if (path.endsWith('/admin/license/revoke') && event.httpMethod === 'POST') return adminRevoke(event);
 
     return json(404, { error: 'NOT_FOUND' });

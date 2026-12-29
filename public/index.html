@@ -80,17 +80,13 @@
     <div class="content">
       <section class="section-page active" id="page-overview">
         <div class="page-head"><div><h1>Visão geral</h1><p>Resumo operacional da plataforma WetoSoft.</p></div><button class="btn btn-light" id="dashboardRefresh">↻ Actualizar</button></div>
-        <div class="stats">
-          <article class="stat"><div class="stat-top"><span>Total de empresas</span><span class="stat-icon">▣</span></div><div class="stat-value">—</div><div class="stat-note">Aguardando integração de dados</div></article>
-          <article class="stat"><div class="stat-top"><span>Licenças activas</span><span class="stat-icon">◈</span></div><div class="stat-value">—</div><div class="stat-note">Aguardando integração de dados</div></article>
-          <article class="stat"><div class="stat-top"><span>Licenças expiradas</span><span class="stat-icon">◷</span></div><div class="stat-value">—</div><div class="stat-note">Aguardando integração de dados</div></article>
-          <article class="stat"><div class="stat-top"><span>Receita do período</span><span class="stat-icon">◇</span></div><div class="stat-value">—</div><div class="stat-note">Sem cálculo financeiro nesta fase</div></article>
-        </div>
+        <div class="stats"><article class="stat"><div class="stat-top"><span>Total de empresas</span><span class="stat-icon">▣</span></div><div class="stat-value" id="kTenants">—</div><div class="stat-note" id="kTenantsNote"></div></article><article class="stat"><div class="stat-top"><span>Licenças activas</span><span class="stat-icon">◈</span></div><div class="stat-value" id="kActive">—</div><div class="stat-note" id="kActiveNote"></div></article><article class="stat"><div class="stat-top"><span>Licenças expiradas</span><span class="stat-icon">◷</span></div><div class="stat-value" id="kExpired">—</div><div class="stat-note" id="kExpiredNote"></div></article><article class="stat"><div class="stat-top"><span>Instalações activas</span><span class="stat-icon">▤</span></div><div class="stat-value" id="kInst">—</div><div class="stat-note" id="kInstNote"></div></article></div>
+        <div id="overviewErr" class="fb" role="status"></div>
         <div class="dashboard-grid">
-          <section class="panel"><div class="panel-head"><h2>Evolução das receitas</h2><span class="pill pending">Integração futura</span></div><div class="chart-placeholder"><div><div class="chart-mark">▥</div><strong>Gráfico financeiro</strong>Será ligado a pagamentos confirmados após auditoria do modelo financeiro.</div></div></section>
-          <section class="panel"><div class="panel-head"><h2>Distribuição de licenças</h2><span class="pill pending">Integração futura</span></div><div class="chart-placeholder"><div><div class="chart-mark">◉</div><strong>Distribuição por estado e plano</strong>Sem dados simulados nesta versão.</div></div></section>
-          <section class="panel"><div class="panel-head"><h2>Crescimento de empresas</h2><span class="pill pending">Integração futura</span></div><div class="chart-placeholder"><div><div class="chart-mark">⌁</div><strong>Indicador de crescimento</strong>Disponível após ligação à API de empresas.</div></div></section>
-          <section class="panel"><div class="panel-head"><h2>Actividade recente</h2><span class="pill pending">Integração futura</span></div><div class="empty-state">O histórico será apresentado aqui depois da auditoria dos eventos da API.</div></section>
+          <section class="panel"><div class="panel-head"><h2>Empresas e licenças por mês</h2><span class="pill">Últimos 6 meses</span></div><div id="monthlyChart"></div></section>
+          <section class="panel"><div class="panel-head"><h2>Distribuição de licenças</h2><span class="pill">Por plano</span></div><div id="planDist"></div></section>
+          <section class="panel"><div class="panel-head"><h2>A expirar em 30 dias</h2></div><div id="expiringBox"></div></section>
+          <section class="panel"><div class="panel-head"><h2>Actividade recente</h2></div><div id="recentList" class="data-list"></div></section>
         </div>
       </section>
 
@@ -101,6 +97,7 @@
           <div class="field"><label>E-mail</label><input id="email" type="email" placeholder="empresa@dominio.ao"></div>
           <div class="field"><label>NIF</label><input id="nif" placeholder="Número de identificação fiscal"></div>
         </div><button class="btn btn-primary" id="tenantBtn">Criar empresa</button><div id="tenantOut" class="fb" role="status" aria-live="polite"></div></section>
+        <section class="panel"><div class="panel-head"><h2>Empresas registadas</h2></div><div id="tenantList" class="data-list"></div></section>
       </section>
 
       <section class="section-page" id="page-licenses">
@@ -118,9 +115,8 @@
 
       <section class="section-page" id="page-finance">
         <div class="page-head"><div><h1>Financeiro</h1><p>Receitas próprias da WetoSoft: licenças, renovações e serviços.</p></div></div>
-        <div class="notice">Este módulo está preparado apenas ao nível visual. Não existem lançamentos ou valores fictícios nesta fase.</div>
-        <div class="stats"><article class="stat"><div class="stat-top"><span>Receita mensal</span><span class="stat-icon">◇</span></div><div class="stat-value">—</div><div class="stat-note">Aguardando modelo financeiro</div></article><article class="stat"><div class="stat-top"><span>Receita anual</span><span class="stat-icon">▤</span></div><div class="stat-value">—</div><div class="stat-note">Aguardando modelo financeiro</div></article><article class="stat"><div class="stat-top"><span>Pagamentos confirmados</span><span class="stat-icon">✓</span></div><div class="stat-value">—</div><div class="stat-note">Aguardando integração</div></article><article class="stat"><div class="stat-top"><span>Pagamentos pendentes</span><span class="stat-icon">◷</span></div><div class="stat-value">—</div><div class="stat-note">Aguardando integração</div></article></div>
-        <section class="panel"><h2>Movimentos financeiros</h2><div class="empty-state">A distinção entre licença emitida e pagamento confirmado será implementada após auditoria da base de dados e da API. Apenas pagamentos confirmados serão contabilizados como receita.</div></section>
+        <div class="notice">Ainda não existe registo de pagamentos nem preços de planos na base de dados, por isso não são apresentados valores em Kz. Abaixo está o que é real: licenças emitidas por plano. Os pagamentos só serão contabilizados como receita quando houver um registo confirmado.</div>
+        <section class="panel"><div class="panel-head"><h2>Licenças emitidas por plano</h2><span class="pill">Dados reais</span></div><div id="financePlans"></div></section>
       </section>
 
       <section class="section-page" id="page-admins">
@@ -139,12 +135,12 @@
 
       <section class="section-page" id="page-history">
         <div class="page-head"><div><h1>Histórico</h1><p>Rastreabilidade das operações administrativas.</p></div></div>
-        <section class="panel"><div class="empty-state"><strong>Histórico preparado para integração</strong><br>Os eventos serão ligados à tabela de auditoria depois de validar os tipos de evento, filtros e permissões na API.</div></section>
+        <section class="panel"><div class="panel-head"><h2>Últimos eventos</h2><button class="btn btn-light" id="historyBtn">↻ Actualizar</button></div><div id="historyList" class="data-list"><div class="empty-state">A carregar…</div></div></section>
       </section>
 
       <section class="section-page" id="page-settings">
         <div class="page-head"><div><h1>Definições</h1><p>Informações e parâmetros gerais do centro de administração.</p></div></div>
-        <section class="panel"><h2>WetoSoft Admin</h2><div class="data-row"><div><strong>Versão da interface</strong><p>Fase A — estrutura visual</p></div><span class="pill">Frontend</span></div><div class="data-row"><div><strong>Ambiente</strong><p>Testing</p></div><span class="pill">Não produtivo</span></div><div class="data-row"><div><strong>Autenticação</strong><p>Gerida pelo serviço actual de licenciamento</p></div><span class="pill">API existente</span></div></section>
+        <section class="panel"><h2>WetoSoft Admin</h2><div id="settingsList" class="data-list"></div></section>
       </section>
     </div>
   </main>
@@ -218,11 +214,60 @@ function copyBox(value,label){
 const need=(id,fb,checks)=>{for(const [val,msg] of checks){if(!val){feedback(fb,'err','Falta preencher',msg);return false}}return true};
 const validEmail=v=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 let tenantCache=[];
+const EVENT_TXT={ADMIN_LOGIN:'Início de sessão de administrador',ADMIN_BOOTSTRAP:'Configuração inicial do sistema',ADMIN_PASSWORD_CHANGED:'Palavra-passe alterada',ADMIN_USER_CREATED:'Conta de administrador criada',CODE_CREATED:'Código de activação gerado',ACTIVATED:'Licença activada num dispositivo',REVOKED:'Licença revogada'};
+const fmtDT=v=>{const d=new Date(v);return Number.isFinite(d.getTime())?d.toLocaleString('pt-PT',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'—'};
+const MONTHS=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+function eventRow(e){const row=el('div','data-row'),i=el('div');i.append(el('strong',null,e.label||EVENT_TXT[e.event]||e.event),el('p',null,[e.tenant,e.admin?'por '+e.admin:null,fmtDT(e.createdAt)].filter(Boolean).join(' · ')));row.append(i);return row}
+function bars(box,rows,max){
+  box.replaceChildren();const m=Math.max(1,max);
+  for(const r of rows){const line=el('div','data-row'),l=el('div');l.append(el('strong',null,r.label),el('p',null,r.note||''));
+    const track=el('div');track.style.cssText='flex:1;height:10px;background:#eef2f8;border-radius:6px;margin:0 12px;overflow:hidden';
+    const fill=el('div');fill.style.cssText='height:100%;background:#1688e8;width:'+Math.round(r.value/m*100)+'%';track.append(fill);
+    line.append(l,track,el('strong',null,String(r.value)));box.append(line)}
+}
+async function loadOverview(){
+  const r=await req('admin/overview',{method:'GET'});
+  if(r.status!==200){feedback('overviewErr','err','Não foi possível carregar os indicadores',explain(r));return}
+  feedback('overviewErr',null);
+  const d=r.body,t=d.totals;
+  $('kTenants').textContent=t.tenants;$('kTenantsNote').textContent=t.tenants_active+' activa(s)';
+  $('kActive').textContent=t.licenses_active;$('kActiveNote').textContent=t.codes_unused+' código(s) por usar';
+  $('kExpired').textContent=t.licenses_expired;$('kExpiredNote').textContent=t.licenses_revoked+' revogada(s)';
+  $('kInst').textContent=t.installations_active;$('kInstNote').textContent='dispositivos com licença válida';
+  const mx=Math.max(1,...d.monthly.map(m=>Math.max(m.tenants,m.licenses)));
+  if(d.monthly.every(m=>!m.tenants&&!m.licenses))$('monthlyChart').replaceChildren(el('div','empty-state','Ainda não há empresas nem licenças registadas neste período.'));
+  else bars($('monthlyChart'),d.monthly.flatMap(m=>{const lab=MONTHS[Number(m.month.slice(5))-1]+' '+m.month.slice(0,4);return [{label:lab,note:'Empresas novas',value:m.tenants},{label:lab,note:'Licenças emitidas',value:m.licenses}]}),mx);
+  if(!t.licenses_total)$('planDist').replaceChildren(el('div','empty-state','Ainda não existem licenças emitidas.'));
+  else bars($('planDist'),d.byPlan.map(p=>({label:PLAN[p.plan]||p.name,note:`${p.active} activa(s) · ${p.expired} expirada(s) · ${p.revoked} revogada(s)`,value:p.total})),Math.max(...d.byPlan.map(p=>p.total)));
+  $('expiringBox').replaceChildren(el('div','empty-state',t.expiring_30d?t.expiring_30d+' licença(s) expira(m) nos próximos 30 dias.':'Nenhuma licença expira nos próximos 30 dias.'));
+  const rl=$('recentList');rl.replaceChildren();
+  if(!d.recent.length)rl.append(el('div','empty-state','Sem actividade registada.'));else for(const e of d.recent)rl.append(eventRow(e));
+  const fp=$('financePlans');
+  if(!t.licenses_total)fp.replaceChildren(el('div','empty-state','Ainda não existem licenças emitidas.'));
+  else bars(fp,d.byPlan.map(p=>({label:PLAN[p.plan]||p.name,note:'Total emitidas (todas as situações)',value:p.total})),Math.max(...d.byPlan.map(p=>p.total)));
+  const sl=$('settingsList');sl.replaceChildren();
+  const envTxt={production:'Produção',testing:'Testes','branch-deploy':'Testes (branch)','deploy-preview':'Pré-visualização',dev:'Desenvolvimento'}[d.system.environment]||d.system.environment;
+  for(const [k,v] of [['Versão do servidor',d.system.version],['Ambiente',envTxt],['Sessão',currentUser?`${currentUser.displayName||currentUser.username} — ${ROLE[currentUser.role]||currentUser.role}`:'—'],['Base de dados','Neon Postgres (ligação activa)']]){const row=el('div','data-row'),i=el('div');i.append(el('strong',null,k),el('p',null,v));row.append(i);sl.append(row)}
+}
+async function loadHistory(){
+  const r=await req('admin/events',{method:'GET'}),box=$('historyList');box.replaceChildren();
+  if(r.status!==200){box.append(el('div','empty-state',explain(r)));return}
+  if(!r.body.items.length)box.append(el('div','empty-state','Ainda não há eventos registados.'));
+  for(const e of r.body.items)box.append(eventRow(e));
+}
+function renderTenants(){
+  const box=$('tenantList');box.replaceChildren();
+  if(!tenantCache.length){box.append(el('div','empty-state','Ainda não há empresas registadas.'));return}
+  for(const t of tenantCache){const row=el('div','data-row'),i=el('div');i.append(el('strong',null,t.legal_name),el('p',null,[t.email,t.nif?'NIF '+t.nif:null,'registada em '+fmtDate(t.created_at)].filter(Boolean).join(' · ')));
+    row.append(i,el('span','pill '+(t.status==='ACTIVE'?'ok':'warn'),t.status==='ACTIVE'?'Activa':t.status));box.append(row)}
+}
+$('historyBtn').onclick=loadHistory;
+
 async function loadTenants(){
   const r=await req('admin/tenants',{method:'GET'}),sel=$('activationTenantId'),prev=sel.value;
   sel.replaceChildren();
   if(r.status!==200){sel.append(new Option('Não foi possível carregar as empresas',''));return}
-  tenantCache=r.body.items||[];
+  tenantCache=r.body.items||[];renderTenants();
   sel.append(new Option(tenantCache.length?'Selecione a empresa…':'Ainda não há empresas registadas',''));
   for(const t of tenantCache)if(t.status==='ACTIVE')sel.append(new Option(t.legal_name+(t.nif?' — NIF '+t.nif:''),t.id));
   if(prev)sel.value=prev;
@@ -255,7 +300,7 @@ async function restoreSession(){
   if(r.status===200&&r.body.user){
     authenticated=true;setWho(r.body.user);
     if(r.body.user.mustChangePassword){$('forcePassword').classList.remove('hidden');$('login').classList.add('hidden');return true}
-    $('forcePassword').classList.add('hidden');show(true);await load();await loadTenants();if(['SUPER_ADMIN_PRINCIPAL','SUPER_ADMIN'].includes(r.body.user.role))await loadAdmins();return true;
+    $('forcePassword').classList.add('hidden');show(true);await load();await loadTenants();loadOverview();loadHistory();if(['SUPER_ADMIN_PRINCIPAL','SUPER_ADMIN'].includes(r.body.user.role))await loadAdmins();return true;
   }
   authenticated=false;show(false);return false;
 }
@@ -269,7 +314,7 @@ async function bootstrap(){
 async function login(){
   const username=$('user').value.trim(),password=$('pass').value;
   const r=await req('auth/login',{method:'POST',body:JSON.stringify({username,password})});$('pass').value='';
-  if(r.status===200){authenticated=true;setWho(r.body.user);if(r.body.user.mustChangePassword){$('forcePassword').classList.remove('hidden');$('login').classList.add('hidden');$('currentPassword').value=password;return}$('forcePassword').classList.add('hidden');show(true);await load();await loadTenants();if(['SUPER_ADMIN_PRINCIPAL','SUPER_ADMIN'].includes(r.body.user.role))await loadAdmins()}
+  if(r.status===200){authenticated=true;setWho(r.body.user);if(r.body.user.mustChangePassword){$('forcePassword').classList.remove('hidden');$('login').classList.add('hidden');$('currentPassword').value=password;return}$('forcePassword').classList.add('hidden');show(true);await load();await loadTenants();loadOverview();loadHistory();if(['SUPER_ADMIN_PRINCIPAL','SUPER_ADMIN'].includes(r.body.user.role))await loadAdmins()}
   else fail('loginOut',r);
 }
 async function load(){
@@ -287,7 +332,7 @@ async function load(){
         if(!confirm(`Revogar a licença de ${l.legal_name} (${PLAN[l.plan]||l.plan})? A empresa perderá o acesso.`))return;
         b.disabled=true;const x=await req('admin/license/revoke',{method:'POST',body:JSON.stringify({licenseId:l.id})});
         if(x.status===200)feedback('revokeOut','ok','Licença revogada',`A licença de ${l.legal_name} foi revogada.`);else{fail('revokeOut',x);b.disabled=false}
-        await load();
+        await load();loadOverview();
       };side.append(b);
     }
     row.append(info,side);box.append(row);
@@ -332,9 +377,9 @@ $('codeBtn').onclick=async()=>{
   const t=tenantCache.find(x=>x.id===tenantId);
   feedback('codeOut','ok','Código de ativação gerado','Entregue este código à empresa. Só pode ser usado uma vez, numa única instalação.',
     [['Empresa',t?t.legal_name:'—'],['Plano',PLAN[plan]||plan],['Válido até',fmtDate(r.body.expiresAt)]],copyBox(r.body.activationCode,'Copiar código'));
-  await load();
+  await load();loadOverview();loadHistory();
 };
-$('refreshBtn').onclick=load;$('dashboardRefresh').onclick=load;
+$('refreshBtn').onclick=load;$('dashboardRefresh').onclick=()=>{load();loadOverview()};
 $('createAdminBtn').onclick=async()=>{
   const payload={displayName:$('newDisplayName').value.trim(),username:$('newUsername').value.trim(),email:$('newEmail').value.trim(),role:$('newRole').value};
   if(!need(0||1,'createAdminOut',[[payload.displayName,'Indique o nome completo.'],[/^[A-Za-z0-9._-]{3,64}$/.test(payload.username),'O utilizador deve ter 3 a 64 caracteres (letras, números, ponto, hífen ou sublinhado).'],[validEmail(payload.email),'Indique um e-mail válido.']]))return;
