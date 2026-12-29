@@ -177,6 +177,13 @@ const ERR={
   TENANT_NOT_ACTIVE:'Esta empresa não está ativa; não é possível emitir códigos.',
   PLAN_NOT_FOUND:'O plano escolhido não existe ou está desativado.',
   INVALID_START_DATE:'Data de início inválida.',
+  LICENSE_REVOKED_CANNOT_CHANGE:'Licenças revogadas não podem ser renovadas nem prolongadas.',
+  LICENSE_SUSPENDED_CANNOT_CHANGE:'Licenças suspensas não podem ser renovadas nem prolongadas.',
+  TENANT_NOT_ACTIVE:'A empresa não está activa.',
+  REASON_REQUIRED:'Indique o motivo (5 a 200 caracteres).',
+  INVALID_DAYS:'Indique um número de dias entre 1 e 90.',
+  BONUS_ALREADY_USED:'Esta licença já recebeu o bónus. Só volta a ter direito depois de uma renovação.',
+  LICENSE_CHANGED_RETRY:'A licença mudou entretanto. Actualize e tente de novo.',
   INVALID_LICENSE_ID:'Licença inválida.',
   LICENSE_NOT_FOUND:'Licença não encontrada.',
   LICENSE_ALREADY_REVOKED:'Esta licença já estava revogada.',
@@ -214,6 +221,42 @@ function copyBox(value,label){
 const need=(id,fb,checks)=>{for(const [val,msg] of checks){if(!val){feedback(fb,'err','Falta preencher',msg);return false}}return true};
 const validEmail=v=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 let tenantCache=[];
+const canManageNow=()=>['SUPER_ADMIN_PRINCIPAL','SUPER_ADMIN'].includes(currentUser?.role);
+function openChange(row,l,mode){
+  const old=row.nextElementSibling;if(old&&old.classList.contains('change-form')){old.remove();return}
+  const f=el('div','change-form panel');f.style.margin='-4px 0 8px';
+  const g=el('div','grid');
+  const field=(label,node)=>{const w=el('div','field');w.append(el('label',null,label),node);return w};
+  let plan,kind,days,reason;
+  if(mode==='renew'){
+    plan=el('select','control');for(const [k,v] of Object.entries(PLAN))plan.append(new Option(v,k));plan.value='ANNUAL';g.append(field('Plano a renovar',plan));
+    f.append(el('p','subtle','Soma a duração do plano a partir do fim actual (ou de hoje, se já expirou). O cliente continua com o mesmo dispositivo.'));
+  }else{
+    kind=el('select','control');kind.append(new Option('Bónus de 30 dias (um por licença)','bonus'),new Option('Dias avulso','days'));
+    days=el('input');days.type='number';days.min=1;days.max=90;days.value=15;days.disabled=true;
+    kind.onchange=()=>{days.disabled=kind.value==='bonus'};
+    reason=el('input');reason.placeholder='Motivo obrigatório (ex.: cliente pontual)';reason.maxLength=200;
+    g.append(field('Tipo',kind),field('Dias (1 a 90)',days),field('Motivo',reason));
+  }
+  const out=el('div','fb'),ok=el('button','btn btn-primary','Confirmar'),cancel=el('button','btn btn-light','Cancelar');ok.type=cancel.type='button';
+  cancel.onclick=()=>f.remove();
+  ok.onclick=async()=>{
+    let path,body;
+    if(mode==='renew'){path='admin/license/renew';body={licenseId:l.id,planCode:plan.value};if(!confirm(`Renovar a licença de ${l.legal_name} com o plano ${PLAN[plan.value]}?`))return}
+    else{
+      if(reason.value.trim().length<5){feedbackIn(out,'Indique o motivo (mínimo 5 caracteres).');return}
+      path='admin/license/extend';body={licenseId:l.id,reason:reason.value.trim()};
+      if(kind.value==='bonus')body.bonus=true;else body.days=Number(days.value);
+      if(!confirm(`Prolongar a licença de ${l.legal_name} ${kind.value==='bonus'?'(bónus de 30 dias)':days.value+' dias'}?`))return;
+    }
+    ok.disabled=true;const x=await req(path,{method:'POST',body:JSON.stringify(body)});ok.disabled=false;
+    if(x.status===200){feedback('revokeOut','ok',mode==='renew'?'Licença renovada':'Licença prolongada',`${l.legal_name}: nova data de fim ${fmtDate(x.body.expiresAt)}.`);await load();loadOverview();loadHistory()}
+    else feedbackIn(out,explain(x));
+  };
+  const act=el('div','form-actions');act.append(ok,cancel);f.append(g,act,out);row.after(f);
+}
+function feedbackIn(box,msg){box.className='fb err';box.textContent=msg}
+
 const EVENT_TXT={ADMIN_LOGIN:'Início de sessão de administrador',ADMIN_BOOTSTRAP:'Configuração inicial do sistema',ADMIN_PASSWORD_CHANGED:'Palavra-passe alterada',ADMIN_USER_CREATED:'Conta de administrador criada',CODE_CREATED:'Código de activação gerado',ACTIVATED:'Licença activada num dispositivo',REVOKED:'Licença revogada'};
 const fmtDT=v=>{const d=new Date(v);return Number.isFinite(d.getTime())?d.toLocaleString('pt-PT',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'—'};
 const MONTHS=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
@@ -326,6 +369,11 @@ async function load(){
     const row=el('div','data-row'),info=el('div'),[sl,sc]=STATUS[l.status]||[l.status,''];
     info.append(el('strong',null,l.legal_name||'Empresa'),el('p',null,`Plano ${PLAN[l.plan]||l.plan} · ${fmtDate(l.starts_at)} até ${fmtDate(l.expires_at)}`));
     const side=el('div','form-actions');side.append(el('span','pill '+sc,sl));
+    if(l.status==='ACTIVE'||l.status==='EXPIRED'){
+      const rb=el('button','btn btn-light','Renovar');rb.type='button';rb.onclick=()=>openChange(row,l,'renew');
+      side.append(rb);
+      if(canManageNow()){const xb=el('button','btn btn-light','Prolongar');xb.type='button';xb.onclick=()=>openChange(row,l,'extend');side.append(xb)}
+    }
     if(l.status==='ACTIVE'){
       const b=el('button','btn btn-danger','Revogar');b.type='button';
       b.onclick=async()=>{

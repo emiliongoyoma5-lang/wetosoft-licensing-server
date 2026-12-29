@@ -1161,6 +1161,7 @@ async function adminCreateCode(event) {
     FROM plans
     WHERE code = ${String(input.planCode).trim().toUpperCase()}
       AND active = true
+      AND NOT COALESCE((features->>'bonus')::boolean, false)
     LIMIT 1
   `;
   if (!plans.length) return json(404, { error: 'PLAN_NOT_FOUND' });
@@ -1275,6 +1276,8 @@ const EVENT_LABELS = {
   CODE_CREATED: 'Código de activação gerado',
   ACTIVATED: 'Licença activada num dispositivo',
   REVOKED: 'Licença revogada',
+  RENEWED: 'Licença renovada',
+  EXTENDED: 'Licença prolongada',
 };
 const SYSTEM_VERSION = '1.9.0';
 
@@ -1342,6 +1345,121 @@ async function adminEvents(event) {
 function systemInfo() {
   const ctx = process.env.CONTEXT || (process.env.NETLIFY_DEV ? 'dev' : 'unknown');
   return { version: SYSTEM_VERSION, environment: ctx === 'production' ? 'production' : ctx };
+}
+
+const MAX_EXTEND_DAYS = 90;
+
+/*
+ * Renovar e prolongar actuam sobre a MESMA licença (o cliente continua com o mesmo
+ * dispositivo e actualiza sozinho). Base de cálculo: o maior entre agora e o fim actual,
+ * para não perder dias quando se renova antes do fim nem oferecer dias quando já expirou.
+ */
+async function loadLicenseForChange(db, licenseId) {
+  const rows = await db`
+    SELECT l.id, l.tenant_id, l.status, l.expires_at, t.status AS tenant_status, t.legal_name
+    FROM licenses l JOIN tenants t ON t.id = l.tenant_id
+    WHERE l.id = ${licenseId} LIMIT 1
+  `;
+  return rows[0] || null;
+}
+
+function licenseChangeError(lic) {
+  if (!lic) return json(404, { error: 'LICENSE_NOT_FOUND' });
+  if (lic.status === 'REVOKED') return json(409, { error: 'LICENSE_REVOKED_CANNOT_CHANGE' });
+  if (lic.status === 'SUSPENDED') return json(409, { error: 'LICENSE_SUSPENDED_CANNOT_CHANGE' });
+  if (lic.tenant_status !== 'ACTIVE') return json(409, { error: 'TENANT_NOT_ACTIVE' });
+  return null;
+}
+
+async function adminRenew(event) {
+  const admin = await adminSession(event);
+  if (!admin) return json(401, { error: 'UNAUTHORIZED' });
+  if (!ADMIN_ROLES.includes(admin.role)) return json(403, { error: 'FORBIDDEN' });
+  const input = parseBody(event);
+  if (typeof input?.licenseId !== 'string' || !UUID_RE.test(input.licenseId)) return json(400, { error: 'INVALID_LICENSE_ID' });
+  if (!input?.planCode) return json(400, { error: 'PLAN_REQUIRED' });
+
+  const db = getDb();
+  const plans = await db`
+    SELECT id, code, duration_days, features FROM plans
+    WHERE code = ${String(input.planCode).trim().toUpperCase()} AND active = true
+      AND NOT COALESCE((features->>'bonus')::boolean, false)
+    LIMIT 1
+  `;
+  if (!plans.length) return json(404, { error: 'PLAN_NOT_FOUND' });
+  const plan = plans[0];
+  const lic = await loadLicenseForChange(db, input.licenseId);
+  const err = licenseChangeError(lic);
+  if (err) return err;
+
+  const rows = await db`
+    WITH upd AS (
+      UPDATE licenses
+      SET expires_at = GREATEST(now(), expires_at) + make_interval(days => ${Number(plan.duration_days)}),
+          status = 'ACTIVE', plan_id = ${plan.id}, features = ${JSON.stringify(plan.features ?? {})}::jsonb,
+          updated_at = now()
+      WHERE id = ${lic.id} AND status IN ('ACTIVE','EXPIRED')
+      RETURNING id, tenant_id, expires_at
+    ), ev AS (
+      INSERT INTO license_events(license_id, tenant_id, event, metadata)
+      SELECT id, tenant_id, 'RENEWED',
+             ${JSON.stringify({ plan: plan.code, days: Number(plan.duration_days), adminUserId: admin.id, previousExpiresAt: lic.expires_at })}::jsonb
+      FROM upd RETURNING id
+    )
+    SELECT id, expires_at FROM upd
+  `;
+  if (!rows.length) return json(409, { error: 'LICENSE_CHANGED_RETRY' });
+  return json(200, { licenseId: rows[0].id, expiresAt: new Date(rows[0].expires_at).toISOString() });
+}
+
+async function adminExtend(event) {
+  const admin = await adminSession(event, ['SUPER_ADMIN_PRINCIPAL', 'SUPER_ADMIN']);
+  if (!admin) return json(401, { error: 'UNAUTHORIZED' });
+  if (admin._forbidden) return json(403, { error: 'FORBIDDEN' });
+  const input = parseBody(event);
+  if (typeof input?.licenseId !== 'string' || !UUID_RE.test(input.licenseId)) return json(400, { error: 'INVALID_LICENSE_ID' });
+  const reason = typeof input?.reason === 'string' ? input.reason.trim() : '';
+  if (reason.length < 5 || reason.length > 200) return json(400, { error: 'REASON_REQUIRED' });
+  const bonus = input.bonus === true;
+
+  const db = getDb();
+  let days;
+  if (bonus) {
+    const bp = await db`SELECT duration_days FROM plans WHERE code = 'BONUS_30' AND active = true LIMIT 1`;
+    if (!bp.length) return json(404, { error: 'PLAN_NOT_FOUND' });
+    days = Number(bp[0].duration_days);
+  } else {
+    days = Number(input.days);
+    if (!Number.isInteger(days) || days < 1 || days > MAX_EXTEND_DAYS) return json(400, { error: 'INVALID_DAYS' });
+  }
+  const lic = await loadLicenseForChange(db, input.licenseId);
+  const err = licenseChangeError(lic);
+  if (err) return err;
+
+  // Um bónus por licença: só volta a estar disponível depois de uma renovação (ou emissão) posterior ao último bónus.
+  const rows = await db`
+    WITH upd AS (
+      UPDATE licenses l
+      SET expires_at = GREATEST(now(), l.expires_at) + make_interval(days => ${days}),
+          status = 'ACTIVE', updated_at = now()
+      WHERE l.id = ${lic.id} AND l.status IN ('ACTIVE','EXPIRED')
+        AND (${!bonus} OR NOT EXISTS (
+          SELECT 1 FROM license_events b
+          WHERE b.license_id = l.id AND b.event = 'EXTENDED' AND b.metadata->>'bonus' = 'true'
+            AND b.id > COALESCE((SELECT max(r.id) FROM license_events r
+                                 WHERE r.license_id = l.id AND r.event IN ('RENEWED','CODE_CREATED')), 0)
+        ))
+      RETURNING l.id, l.tenant_id, l.expires_at
+    ), ev AS (
+      INSERT INTO license_events(license_id, tenant_id, event, metadata)
+      SELECT id, tenant_id, 'EXTENDED',
+             ${JSON.stringify({ days, bonus, reason, adminUserId: admin.id, previousExpiresAt: lic.expires_at })}::jsonb
+      FROM upd RETURNING id
+    )
+    SELECT id, expires_at FROM upd
+  `;
+  if (!rows.length) return json(409, { error: bonus ? 'BONUS_ALREADY_USED' : 'LICENSE_CHANGED_RETRY' });
+  return json(200, { licenseId: rows[0].id, expiresAt: new Date(rows[0].expires_at).toISOString(), days });
 }
 
 async function adminRevoke(event) {
@@ -1455,6 +1573,8 @@ export const handler = async event => {
     if (path.endsWith('/admin/tenants') && event.httpMethod === 'GET') return adminListTenants(event);
     if (path.endsWith('/admin/activation-code') && event.httpMethod === 'POST') return adminCreateCode(event);
     if (path.endsWith('/admin/licenses') && event.httpMethod === 'GET') return adminListLicenses(event);
+    if (path.endsWith('/admin/license/renew') && event.httpMethod === 'POST') return adminRenew(event);
+    if (path.endsWith('/admin/license/extend') && event.httpMethod === 'POST') return adminExtend(event);
     if (path.endsWith('/admin/overview') && event.httpMethod === 'GET') return adminOverview(event);
     if (path.endsWith('/admin/events') && event.httpMethod === 'GET') return adminEvents(event);
     if (path.endsWith('/admin/license/revoke') && event.httpMethod === 'POST') return adminRevoke(event);

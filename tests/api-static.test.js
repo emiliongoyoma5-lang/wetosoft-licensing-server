@@ -42,3 +42,11 @@ test('license token always carries the license id (activation rows use license_i
   assert.match(source, /const licenseId = license\.id \?\? license\.license_id/);
   assert.match(source, /setJti\(`\$\{licenseId\}:\$\{installationId\}`\)/);
 });
+
+test('renew/extend act on the same license, restrict roles and limit the bonus', () => {
+  assert.match(source, /GREATEST\(now\(\), expires_at\)/);
+  assert.match(source, /adminSession\(event, \['SUPER_ADMIN_PRINCIPAL', 'SUPER_ADMIN'\]\);\n  if \(!admin\) return json\(401, \{ error: 'UNAUTHORIZED' \}\);\n  if \(admin._forbidden\) return json\(403, \{ error: 'FORBIDDEN' \}\);\n  const input = parseBody\(event\);\n  if \(typeof input\?\.licenseId !== 'string' \|\| !UUID_RE\.test\(input\.licenseId\)\) return json\(400, \{ error: 'INVALID_LICENSE_ID' \}\);\n  const reason/);
+  assert.match(source, /BONUS_ALREADY_USED/);
+  assert.match(source, /LICENSE_REVOKED_CANNOT_CHANGE/);
+  assert.match(source, /features->>'bonus'/);
+});
