@@ -64,3 +64,11 @@ test('only super admins confirm or cancel payments and register courtesy', () =>
   assert.match(source, /async function adminSetPayment[\s\S]*?adminSession\(event, SUPER_ROLES\)/);
   assert.match(source, /method === 'COURTESY' && !isSuper/);
 });
+
+test('trial is super-admin only, one per tenant, free, and renewals of trials start today', () => {
+  assert.match(source, /async function adminTrialCode[\s\S]*?adminSession\(event, SUPER_ROLES\)/);
+  assert.match(source, /TRIAL_ALREADY_USED/);
+  assert.match(source, /NOT EXISTS \(SELECT 1 FROM licenses WHERE tenant_id = \$\{input\.tenantId\} AND plan_id = \$\{plan\.id\}\)/);
+  assert.match(source, /features->>'trial'\)::boolean, false\) THEN now\(\)/);
+  assert.match(source, /BONUS_NOT_FOR_TRIAL/);
+});

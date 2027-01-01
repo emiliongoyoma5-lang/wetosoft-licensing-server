@@ -1290,6 +1290,7 @@ const EVENT_LABELS = {
   REVOKED: 'Licença revogada',
   RENEWED: 'Licença renovada',
   EXTENDED: 'Licença prolongada',
+  TRIAL_CREATED: 'Código de teste gerado',
 };
 const SYSTEM_VERSION = '1.9.0';
 
@@ -1304,7 +1305,8 @@ async function adminOverview(event) {
     SELECT
       (SELECT count(*) FROM tenants)::int AS tenants,
       (SELECT count(*) FROM tenants WHERE status = 'ACTIVE')::int AS tenants_active,
-      (SELECT count(*) FROM licenses WHERE status = 'ACTIVE' AND expires_at > now())::int AS licenses_active,
+      (SELECT count(*) FROM licenses WHERE status = 'ACTIVE' AND expires_at > now() AND NOT COALESCE((features->>'trial')::boolean, false))::int AS licenses_active,
+      (SELECT count(*) FROM licenses WHERE status = 'ACTIVE' AND expires_at > now() AND COALESCE((features->>'trial')::boolean, false))::int AS trials_active,
       (SELECT count(*) FROM licenses WHERE status = 'EXPIRED' OR (status = 'ACTIVE' AND expires_at <= now()))::int AS licenses_expired,
       (SELECT count(*) FROM licenses WHERE status = 'REVOKED')::int AS licenses_revoked,
       (SELECT count(*) FROM licenses)::int AS licenses_total,
@@ -1319,6 +1321,7 @@ async function adminOverview(event) {
            count(*) FILTER (WHERE l.status = 'REVOKED')::int AS revoked,
            count(l.id)::int AS total
     FROM plans p LEFT JOIN licenses l ON l.plan_id = p.id
+    WHERE p.code <> 'BONUS_30'
     GROUP BY p.code, p.name, p.duration_days ORDER BY p.duration_days
   `;
   const monthly = await db`
@@ -1377,7 +1380,7 @@ const MAX_EXTEND_DAYS = 90;
  */
 async function loadLicenseForChange(db, licenseId) {
   const rows = await db`
-    SELECT l.id, l.tenant_id, l.status, l.expires_at, t.status AS tenant_status, t.legal_name
+    SELECT l.id, l.tenant_id, l.status, l.expires_at, l.features, t.status AS tenant_status, t.legal_name
     FROM licenses l JOIN tenants t ON t.id = l.tenant_id
     WHERE l.id = ${licenseId} LIMIT 1
   `;
@@ -1426,7 +1429,8 @@ async function adminRenew(event) {
       RETURNING id
     ), upd AS (
       UPDATE licenses
-      SET expires_at = GREATEST(now(), expires_at) + make_interval(days => ${Number(plan.duration_days)}),
+      SET expires_at = CASE WHEN COALESCE((features->>'trial')::boolean, false) THEN now() ELSE GREATEST(now(), expires_at) END
+                       + make_interval(days => ${Number(plan.duration_days)}),
           status = 'ACTIVE', plan_id = ${plan.id}, features = ${JSON.stringify(plan.features ?? {})}::jsonb,
           updated_at = now()
       WHERE id = ${lic.id} AND status IN ('ACTIVE','EXPIRED') AND EXISTS (SELECT 1 FROM claim)
@@ -1466,6 +1470,7 @@ async function adminExtend(event) {
   const lic = await loadLicenseForChange(db, input.licenseId);
   const err = licenseChangeError(lic);
   if (err) return err;
+  if (bonus && lic.features?.trial === true) return json(409, { error: 'BONUS_NOT_FOR_TRIAL' });
 
   // Um bónus por licença: só volta a estar disponível depois de uma renovação (ou emissão) posterior ao último bónus.
   const rows = await db`
@@ -1582,6 +1587,48 @@ async function adminSetPayment(event, action) {
                WHERE id = ${input.paymentId} AND status IN ('PENDING','CONFIRMED') RETURNING id, status`;
   if (!rows.length) return json(409, { error: 'PAYMENT_NOT_AVAILABLE' });
   return json(200, { id: rows[0].id, status: rows[0].status });
+}
+
+// Código de teste: 14 dias, sem pagamento, um por empresa. Os documentos emitidos no teste não têm valor fiscal (o cliente marca-os).
+async function adminTrialCode(event) {
+  const admin = await adminSession(event, SUPER_ROLES);
+  if (!admin) return json(401, { error: 'UNAUTHORIZED' });
+  if (admin._forbidden) return json(403, { error: 'FORBIDDEN' });
+  const input = parseBody(event);
+  if (typeof input?.tenantId !== 'string' || !UUID_RE.test(input.tenantId)) return json(400, { error: 'TENANT_NOT_FOUND' });
+
+  const db = getDb();
+  const plans = await db`SELECT id, code, duration_days, features FROM plans WHERE code = 'TRIAL_14' AND active = true LIMIT 1`;
+  if (!plans.length) return json(404, { error: 'PLAN_NOT_FOUND' });
+  const plan = plans[0];
+  const tenants = await db`SELECT id, status FROM tenants WHERE id = ${input.tenantId} LIMIT 1`;
+  if (!tenants.length) return json(404, { error: 'TENANT_NOT_FOUND' });
+  if (tenants[0].status !== 'ACTIVE') return json(409, { error: 'TENANT_NOT_ACTIVE' });
+
+  const start = new Date();
+  const expiry = new Date(start.getTime() + Number(plan.duration_days) * 86400000);
+  const activationCode = readableActivationCode();
+  const codeHash = hash(activationCode);
+  const newLicenseId = randomUUID();
+
+  // A verificação de "já teve teste" e a criação são uma única instrução: não há corrida entre dois cliques.
+  const rows = await db`
+    WITH new_license AS (
+      INSERT INTO licenses(id, tenant_id, plan_id, starts_at, expires_at, features)
+      SELECT ${newLicenseId}, ${input.tenantId}, ${plan.id}, ${start.toISOString()}, ${expiry.toISOString()}, ${JSON.stringify(plan.features ?? {})}::jsonb
+      WHERE NOT EXISTS (SELECT 1 FROM licenses WHERE tenant_id = ${input.tenantId} AND plan_id = ${plan.id})
+        AND pg_try_advisory_xact_lock(hashtextextended(${'trial:' + input.tenantId}, 0))
+      RETURNING id, tenant_id
+    ), new_code AS (
+      INSERT INTO activation_codes(code_hash, license_id) SELECT ${codeHash}, id FROM new_license RETURNING license_id
+    ), ev AS (
+      INSERT INTO license_events(license_id, tenant_id, event, metadata)
+      SELECT id, tenant_id, 'TRIAL_CREATED', ${JSON.stringify({ plan: plan.code, adminUserId: admin.id })}::jsonb FROM new_license RETURNING id
+    )
+    SELECT id FROM new_license
+  `;
+  if (!rows.length) return json(409, { error: 'TRIAL_ALREADY_USED' });
+  return json(201, { licenseId: rows[0].id, activationCode, startsAt: start.toISOString(), expiresAt: expiry.toISOString() });
 }
 
 async function adminRevoke(event) {
@@ -1701,6 +1748,7 @@ export const handler = async event => {
     if (path.endsWith('/admin/payment') && event.httpMethod === 'POST') return adminCreatePayment(event);
     if (path.endsWith('/admin/payment/confirm') && event.httpMethod === 'POST') return adminSetPayment(event, 'confirm');
     if (path.endsWith('/admin/payment/cancel') && event.httpMethod === 'POST') return adminSetPayment(event, 'cancel');
+    if (path.endsWith('/admin/trial-code') && event.httpMethod === 'POST') return adminTrialCode(event);
     if (path.endsWith('/admin/overview') && event.httpMethod === 'GET') return adminOverview(event);
     if (path.endsWith('/admin/events') && event.httpMethod === 'GET') return adminEvents(event);
     if (path.endsWith('/admin/license/revoke') && event.httpMethod === 'POST') return adminRevoke(event);

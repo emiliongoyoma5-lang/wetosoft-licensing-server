@@ -111,6 +111,10 @@
           <div class="field"><label>Empresa</label><select id="activationTenantId" class="control"><option value="">A carregar empresas…</option></select></div>
           <div class="field"><label>Pagamento confirmado</label><select id="codePayment" class="control"><option value="">Seleccione a empresa…</option></select></div>
         </div><button class="btn btn-primary" id="codeBtn">Gerar código de activação</button><div id="codeOut" class="fb" role="status" aria-live="polite"></div></section>
+        <section class="panel" id="trialPanel"><div class="panel-head"><h2>Gerar código de teste (14 dias)</h2><span class="pill">Sem pagamento</span></div>
+          <p class="subtle">Uma vez por empresa. Os documentos emitidos durante o teste saem marcados "sem valor fiscal" e não são enviados à AGT. Só Super Admin.</p>
+          <div class="grid"><div class="field"><label>Empresa</label><select id="trialTenant" class="control"></select></div></div>
+          <button class="btn btn-primary" id="trialBtn" style="margin-top:12px">Gerar código de teste</button><div id="trialOut" class="fb" role="status" aria-live="polite"></div></section>
       </section>
 
       <section class="section-page" id="page-finance">
@@ -201,6 +205,8 @@ const ERR={
   INVALID_METHOD:'Método de pagamento inválido.',
   INVALID_AMOUNT:'Valor inválido.',
   REFERENCE_REQUIRED:'Indique a referência do comprovativo.',
+  TRIAL_ALREADY_USED:'Esta empresa já teve (ou está a ter) um período de teste.',
+  BONUS_NOT_FOR_TRIAL:'O bónus não se aplica a licenças de teste.',
   INVALID_LICENSE_ID:'Licença inválida.',
   LICENSE_NOT_FOUND:'Licença não encontrada.',
   LICENSE_ALREADY_REVOKED:'Esta licença já estava revogada.',
@@ -217,7 +223,7 @@ const ERR={
   INVALID_REQUEST:'Os dados enviados estão incompletos ou inválidos. Reveja os campos.'
 };
 const explain=r=>{const c=r.body&&r.body.error;if(ERR[c])return ERR[c];if(r.status>=500)return ERR.SERVER;if(r.status===0)return ERR.NETWORK;return 'Não foi possível concluir a operação ('+(c||'erro '+r.status)+'). Tente novamente.'};
-const PLAN={QUARTERLY:'Trimestral',SEMIANNUAL:'Semestral',ANNUAL:'Anual'};
+const PLAN={QUARTERLY:'Trimestral',SEMIANNUAL:'Semestral',ANNUAL:'Anual',TRIAL_14:'Teste 14 dias',BONUS_30:'Bónus 30 dias'};
 const STATUS={ACTIVE:['Ativa','ok'],REVOKED:['Revogada','bad'],SUSPENDED:['Suspensa','warn'],EXPIRED:['Expirada','warn'],PENDING:['Pendente','warn']};
 const ROLE={SUPER_ADMIN_PRINCIPAL:'Super Admin principal',SUPER_ADMIN:'Super Admin',ADMIN:'Administrador',SUPPORT:'Suporte',AUDITOR:'Auditor'};
 const fmtDate=v=>{const d=new Date(v);return Number.isFinite(d.getTime())?d.toLocaleDateString('pt-PT',{day:'2-digit',month:'2-digit',year:'numeric'}):'—'};
@@ -323,7 +329,7 @@ async function loadOverview(){
   feedback('overviewErr',null);
   const d=r.body,t=d.totals;
   $('kTenants').textContent=t.tenants;$('kTenantsNote').textContent=t.tenants_active+' activa(s)';
-  $('kActive').textContent=t.licenses_active;$('kActiveNote').textContent=t.codes_unused+' código(s) por usar';
+  $('kActive').textContent=t.licenses_active;$('kActiveNote').textContent=t.trials_active+' em teste · '+t.codes_unused+' código(s) por usar';
   $('kExpired').textContent=t.licenses_expired;$('kExpiredNote').textContent=t.licenses_revoked+' revogada(s)';
   $('kInst').textContent=t.installations_active;$('kInstNote').textContent='dispositivos com licença válida';
   const mx=Math.max(1,...d.monthly.map(m=>Math.max(m.tenants,m.licenses)));
@@ -356,6 +362,16 @@ function renderTenants(){
 }
 $('historyBtn').onclick=loadHistory;
 $('payRefresh').onclick=loadPayments;
+$('trialBtn').onclick=async()=>{
+  const tenantId=$('trialTenant').value;
+  if(!need(0||1,'trialOut',[[tenantId,'Seleccione a empresa que vai experimentar.']]))return;
+  const t=tenantCache.find(x=>x.id===tenantId);
+  if(!confirm(`Gerar um teste de 14 dias para ${t?t.legal_name:'esta empresa'}? Só se pode fazer uma vez por empresa.`))return;
+  const b=$('trialBtn');b.disabled=true;const r=await req('admin/trial-code',{method:'POST',body:JSON.stringify({tenantId})});b.disabled=false;
+  if(r.status!==201)return fail('trialOut',r);
+  feedback('trialOut','ok','Código de teste gerado','Entregue este código à empresa. Dura 14 dias a partir de agora e só pode ser usado uma vez.',[['Empresa',t?t.legal_name:'—'],['Válido até',fmtDate(r.body.expiresAt)]],copyBox(r.body.activationCode,'Copiar código'));
+  await load();loadOverview();loadHistory();
+};
 $('activationTenantId').onchange=()=>fillPaymentSelect($('codePayment'),$('activationTenantId').value);
 $('payMethod').onchange=()=>{const c=$('payMethod').value==='COURTESY';$('payRefLabel').textContent=c?'Motivo (obrigatório)':'Referência do comprovativo';$('payRef').placeholder=c?'Ex.: oferta a cliente pontual':'Nº da transferência ou referência'};
 $('payBtn').onclick=async()=>{
@@ -373,7 +389,7 @@ async function loadTenants(){
   const r=await req('admin/tenants',{method:'GET'}),sel=$('activationTenantId'),prev=sel.value;
   sel.replaceChildren();
   if(r.status!==200){sel.append(new Option('Não foi possível carregar as empresas',''));return}
-  tenantCache=r.body.items||[];renderTenants();{const ps=$('payTenant'),pv=ps.value;ps.replaceChildren();for(const t of tenantCache)if(t.status==='ACTIVE')ps.append(new Option(t.legal_name,t.id));if(pv)ps.value=pv}
+  tenantCache=r.body.items||[];renderTenants();{const ts=$('trialTenant'),tv=ts.value;ts.replaceChildren();ts.append(new Option('Seleccione a empresa…',''));for(const t of tenantCache)if(t.status==='ACTIVE')ts.append(new Option(t.legal_name,t.id));if(tv)ts.value=tv}{const ps=$('payTenant'),pv=ps.value;ps.replaceChildren();for(const t of tenantCache)if(t.status==='ACTIVE')ps.append(new Option(t.legal_name,t.id));if(pv)ps.value=pv}
   sel.append(new Option(tenantCache.length?'Selecione a empresa…':'Ainda não há empresas registadas',''));
   for(const t of tenantCache)if(t.status==='ACTIVE')sel.append(new Option(t.legal_name+(t.nif?' — NIF '+t.nif:''),t.id));
   if(prev)sel.value=prev;
@@ -396,6 +412,7 @@ function setWho(user){
   if(user.role!=='SUPER_ADMIN_PRINCIPAL')$('newRole').value='ADMIN';
   $('nav-admins').classList.toggle('hidden',!canManage);
   $('payConfirmWrap').style.display=canManage?'block':'none';
+  $('trialPanel').classList.toggle('hidden',!canManage);
   for(const o of $('payMethod').options)if(o.value==='COURTESY')o.disabled=!canManage;
 }
 async function bootstrapStatus(){
