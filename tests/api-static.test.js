@@ -50,3 +50,17 @@ test('renew/extend act on the same license, restrict roles and limit the bonus',
   assert.match(source, /LICENSE_REVOKED_CANNOT_CHANGE/);
   assert.match(source, /features->>'bonus'/);
 });
+
+test('activation codes and renewals consume one confirmed payment atomically', () => {
+  assert.match(source, /PAYMENT_REQUIRED/);
+  assert.match(source, /status = 'USED', used_at = now\(\)/);
+  assert.match(source, /AND status = 'CONFIRMED'/);
+  assert.match(source, /FROM claim/);
+  assert.match(source, /EXISTS \(SELECT 1 FROM claim\)/);
+  assert.match(source, /PAYMENT_NOT_CONFIRMED/);
+});
+
+test('only super admins confirm or cancel payments and register courtesy', () => {
+  assert.match(source, /async function adminSetPayment[\s\S]*?adminSession\(event, SUPER_ROLES\)/);
+  assert.match(source, /method === 'COURTESY' && !isSuper/);
+});

@@ -1,6 +1,6 @@
 import { neon } from '@neondatabase/serverless';
 import { SignJWT, importJWK } from 'jose';
-import { createHash, timingSafeEqual, createPrivateKey, createPublicKey, randomInt } from 'node:crypto';
+import { createHash, timingSafeEqual, createPrivateKey, createPublicKey, randomInt, randomUUID } from 'node:crypto';
 import { randomToken, sha256, hashPassword, verifyPassword } from './auth.mjs';
 
 const json = (statusCode, body, extra = {}) => ({
@@ -1154,6 +1154,7 @@ async function adminCreateCode(event) {
   if (!input?.tenantId) return json(400, { error: 'TENANT_REQUIRED' });
   if (!input?.planCode) return json(400, { error: 'PLAN_REQUIRED' });
   if (!UUID_RE.test(String(input.tenantId))) return json(400, { error: 'TENANT_NOT_FOUND' });
+  if (typeof input.paymentId !== 'string' || !UUID_RE.test(input.paymentId)) return json(400, { error: 'PAYMENT_REQUIRED' });
 
   const db = getDb();
   const plans = await db`
@@ -1185,6 +1186,9 @@ async function adminCreateCode(event) {
   }
 
   const expiry = new Date(start.getTime() + Number(plan.duration_days) * 86400000);
+  const payErr = await checkPayment(db, input.paymentId, input.tenantId, plan.id);
+  if (payErr) return payErr;
+  const newLicenseId = randomUUID();
   const activationCode = readableActivationCode();
   const codeHash = hash(activationCode);
 
@@ -1193,17 +1197,24 @@ async function adminCreateCode(event) {
    * There is no partially-created license.
    */
   const rows = await db`
-    WITH new_license AS (
+    WITH claim AS (
+      UPDATE payments
+      SET status = 'USED', used_at = now(), used_license_id = ${newLicenseId}
+      WHERE id = ${input.paymentId} AND status = 'CONFIRMED'
+        AND tenant_id = ${input.tenantId} AND plan_id = ${plan.id}
+      RETURNING id
+    ), new_license AS (
       INSERT INTO licenses(
-        tenant_id, plan_id, starts_at, expires_at, features
+        id, tenant_id, plan_id, starts_at, expires_at, features
       )
-      VALUES (
+      SELECT
+        ${newLicenseId},
         ${input.tenantId},
         ${plan.id},
         ${start.toISOString()},
         ${expiry.toISOString()},
         ${JSON.stringify(plan.features ?? {})}::jsonb
-      )
+      FROM claim
       RETURNING id, tenant_id
     ),
     new_code AS (
@@ -1222,7 +1233,8 @@ async function adminCreateCode(event) {
         'CODE_CREATED',
         ${JSON.stringify({
           plan: plan.code,
-          adminUserId: admin.id
+          adminUserId: admin.id,
+          paymentId: input.paymentId
         })}::jsonb
       FROM new_license l
       JOIN new_code c ON c.license_id = l.id
@@ -1232,7 +1244,7 @@ async function adminCreateCode(event) {
   `;
 
   if (!rows.length) {
-    return json(500, { error: 'LICENSE_CREATION_FAILED' });
+    return json(409, { error: 'PAYMENT_NOT_AVAILABLE' });
   }
 
   return json(201, {
@@ -1317,7 +1329,16 @@ async function adminOverview(event) {
     ORDER BY m
   `;
   const recent = await recentEvents(db, 8);
-  return json(200, { totals, byPlan, monthly, recent, system: systemInfo() });
+  const [finance] = await db`
+    SELECT
+      COALESCE(sum(amount_kz) FILTER (WHERE status IN ('CONFIRMED','USED') AND date_trunc('month', confirmed_at) = date_trunc('month', now())), 0)::int AS revenue_month,
+      COALESCE(sum(amount_kz) FILTER (WHERE status IN ('CONFIRMED','USED') AND date_trunc('year', confirmed_at) = date_trunc('year', now())), 0)::int AS revenue_year,
+      count(*) FILTER (WHERE status IN ('CONFIRMED','USED') AND method <> 'COURTESY')::int AS confirmed,
+      count(*) FILTER (WHERE status = 'PENDING')::int AS pending,
+      count(*) FILTER (WHERE status = 'CONFIRMED')::int AS available
+    FROM payments
+  `;
+  return json(200, { totals, byPlan, monthly, recent, finance, system: systemInfo() });
 }
 
 async function recentEvents(db, limit) {
@@ -1378,6 +1399,7 @@ async function adminRenew(event) {
   const input = parseBody(event);
   if (typeof input?.licenseId !== 'string' || !UUID_RE.test(input.licenseId)) return json(400, { error: 'INVALID_LICENSE_ID' });
   if (!input?.planCode) return json(400, { error: 'PLAN_REQUIRED' });
+  if (typeof input.paymentId !== 'string' || !UUID_RE.test(input.paymentId)) return json(400, { error: 'PAYMENT_REQUIRED' });
 
   const db = getDb();
   const plans = await db`
@@ -1391,24 +1413,33 @@ async function adminRenew(event) {
   const lic = await loadLicenseForChange(db, input.licenseId);
   const err = licenseChangeError(lic);
   if (err) return err;
+  const payErr = await checkPayment(db, input.paymentId, lic.tenant_id, plan.id);
+  if (payErr) return payErr;
 
   const rows = await db`
-    WITH upd AS (
+    WITH claim AS (
+      UPDATE payments
+      SET status = 'USED', used_at = now(), used_license_id = ${lic.id}
+      WHERE id = ${input.paymentId} AND status = 'CONFIRMED'
+        AND tenant_id = ${lic.tenant_id} AND plan_id = ${plan.id}
+        AND EXISTS (SELECT 1 FROM licenses WHERE id = ${lic.id} AND status IN ('ACTIVE','EXPIRED'))
+      RETURNING id
+    ), upd AS (
       UPDATE licenses
       SET expires_at = GREATEST(now(), expires_at) + make_interval(days => ${Number(plan.duration_days)}),
           status = 'ACTIVE', plan_id = ${plan.id}, features = ${JSON.stringify(plan.features ?? {})}::jsonb,
           updated_at = now()
-      WHERE id = ${lic.id} AND status IN ('ACTIVE','EXPIRED')
+      WHERE id = ${lic.id} AND status IN ('ACTIVE','EXPIRED') AND EXISTS (SELECT 1 FROM claim)
       RETURNING id, tenant_id, expires_at
     ), ev AS (
       INSERT INTO license_events(license_id, tenant_id, event, metadata)
       SELECT id, tenant_id, 'RENEWED',
-             ${JSON.stringify({ plan: plan.code, days: Number(plan.duration_days), adminUserId: admin.id, previousExpiresAt: lic.expires_at })}::jsonb
+             ${JSON.stringify({ plan: plan.code, days: Number(plan.duration_days), adminUserId: admin.id, paymentId: input.paymentId, previousExpiresAt: lic.expires_at })}::jsonb
       FROM upd RETURNING id
     )
     SELECT id, expires_at FROM upd
   `;
-  if (!rows.length) return json(409, { error: 'LICENSE_CHANGED_RETRY' });
+  if (!rows.length) return json(409, { error: 'PAYMENT_NOT_AVAILABLE' });
   return json(200, { licenseId: rows[0].id, expiresAt: new Date(rows[0].expires_at).toISOString() });
 }
 
@@ -1460,6 +1491,97 @@ async function adminExtend(event) {
   `;
   if (!rows.length) return json(409, { error: bonus ? 'BONUS_ALREADY_USED' : 'LICENSE_CHANGED_RETRY' });
   return json(200, { licenseId: rows[0].id, expiresAt: new Date(rows[0].expires_at).toISOString(), days });
+}
+
+const PAY_METHODS = ['TRANSFER', 'MULTICAIXA_EXPRESS', 'CASH', 'COURTESY'];
+const SUPER_ROLES = ['SUPER_ADMIN_PRINCIPAL', 'SUPER_ADMIN'];
+
+// Um pagamento só serve para uma emissão ou renovação: tem de estar confirmado, ser da mesma empresa e do mesmo plano.
+async function checkPayment(db, paymentId, tenantId, planId) {
+  const rows = await db`SELECT tenant_id, plan_id, status FROM payments WHERE id = ${paymentId} LIMIT 1`;
+  const p = rows[0];
+  if (!p) return json(404, { error: 'PAYMENT_NOT_FOUND' });
+  if (p.tenant_id !== tenantId) return json(409, { error: 'PAYMENT_TENANT_MISMATCH' });
+  if (p.plan_id !== planId) return json(409, { error: 'PAYMENT_PLAN_MISMATCH' });
+  if (p.status === 'PENDING') return json(409, { error: 'PAYMENT_NOT_CONFIRMED' });
+  if (p.status !== 'CONFIRMED') return json(409, { error: 'PAYMENT_NOT_AVAILABLE' });
+  return null;
+}
+
+async function adminListPayments(event) {
+  const admin = await adminSession(event);
+  if (!admin) return json(401, { error: 'UNAUTHORIZED' });
+  if (!ADMIN_ROLES.includes(admin.role)) return json(403, { error: 'FORBIDDEN' });
+  const db = getDb();
+  const rows = await db`
+    SELECT p.id, p.tenant_id, t.legal_name, pl.code AS plan, p.amount_kz, p.method, p.reference, p.status,
+           p.created_at, p.confirmed_at, p.used_at, c.username AS created_by, f.username AS confirmed_by
+    FROM payments p
+    JOIN tenants t ON t.id = p.tenant_id
+    JOIN plans pl ON pl.id = p.plan_id
+    LEFT JOIN admin_users c ON c.id = p.created_by_admin_id
+    LEFT JOIN admin_users f ON f.id = p.confirmed_by_admin_id
+    ORDER BY p.created_at DESC LIMIT 200
+  `;
+  return json(200, { items: rows });
+}
+
+async function adminCreatePayment(event) {
+  const admin = await adminSession(event);
+  if (!admin) return json(401, { error: 'UNAUTHORIZED' });
+  if (!ADMIN_ROLES.includes(admin.role)) return json(403, { error: 'FORBIDDEN' });
+  const input = parseBody(event);
+  if (typeof input?.tenantId !== 'string' || !UUID_RE.test(input.tenantId)) return json(400, { error: 'TENANT_NOT_FOUND' });
+  if (!input?.planCode) return json(400, { error: 'PLAN_REQUIRED' });
+  const method = String(input.method || '').toUpperCase();
+  if (!PAY_METHODS.includes(method)) return json(400, { error: 'INVALID_METHOD' });
+  const isSuper = SUPER_ROLES.includes(admin.role);
+  if (method === 'COURTESY' && !isSuper) return json(403, { error: 'FORBIDDEN' });
+  const reference = typeof input.reference === 'string' ? input.reference.trim().slice(0, 120) : '';
+  if (method !== 'COURTESY' && reference.length < 3) return json(400, { error: 'REFERENCE_REQUIRED' });
+  if (method === 'COURTESY' && reference.length < 5) return json(400, { error: 'REASON_REQUIRED' });
+
+  const db = getDb();
+  const plans = await db`
+    SELECT id, code, price_kz FROM plans
+    WHERE code = ${String(input.planCode).trim().toUpperCase()} AND active = true
+      AND NOT COALESCE((features->>'bonus')::boolean, false) LIMIT 1`;
+  if (!plans.length) return json(404, { error: 'PLAN_NOT_FOUND' });
+  const plan = plans[0];
+  let amount = method === 'COURTESY' ? 0 : (input.amountKz == null ? plan.price_kz : Number(input.amountKz));
+  if (!Number.isInteger(amount) || amount < 0 || amount > 100000000) return json(400, { error: 'INVALID_AMOUNT' });
+  if (method !== 'COURTESY' && input.amountKz != null && !isSuper) return json(403, { error: 'FORBIDDEN' });
+  if (method !== 'COURTESY' && amount === 0) return json(400, { error: 'INVALID_AMOUNT' });
+  const confirmNow = (input.confirm === true || method === 'COURTESY') && isSuper;
+
+  const tenants = await db`SELECT id, status FROM tenants WHERE id = ${input.tenantId} LIMIT 1`;
+  if (!tenants.length) return json(404, { error: 'TENANT_NOT_FOUND' });
+  if (tenants[0].status !== 'ACTIVE') return json(409, { error: 'TENANT_NOT_ACTIVE' });
+
+  const rows = await db`
+    INSERT INTO payments(tenant_id, plan_id, amount_kz, method, reference, status, created_by_admin_id, confirmed_by_admin_id, confirmed_at)
+    VALUES (${input.tenantId}, ${plan.id}, ${amount}, ${method}, ${reference || null},
+            ${confirmNow ? 'CONFIRMED' : 'PENDING'}, ${admin.id},
+            ${confirmNow ? admin.id : null}, ${confirmNow ? new Date().toISOString() : null})
+    RETURNING id, status
+  `;
+  return json(201, { id: rows[0].id, status: rows[0].status, amountKz: amount });
+}
+
+async function adminSetPayment(event, action) {
+  const admin = await adminSession(event, SUPER_ROLES);
+  if (!admin) return json(401, { error: 'UNAUTHORIZED' });
+  if (admin._forbidden) return json(403, { error: 'FORBIDDEN' });
+  const input = parseBody(event);
+  if (typeof input?.paymentId !== 'string' || !UUID_RE.test(input.paymentId)) return json(400, { error: 'PAYMENT_NOT_FOUND' });
+  const db = getDb();
+  const rows = action === 'confirm'
+    ? await db`UPDATE payments SET status = 'CONFIRMED', confirmed_by_admin_id = ${admin.id}, confirmed_at = now()
+               WHERE id = ${input.paymentId} AND status = 'PENDING' RETURNING id, status`
+    : await db`UPDATE payments SET status = 'CANCELLED'
+               WHERE id = ${input.paymentId} AND status IN ('PENDING','CONFIRMED') RETURNING id, status`;
+  if (!rows.length) return json(409, { error: 'PAYMENT_NOT_AVAILABLE' });
+  return json(200, { id: rows[0].id, status: rows[0].status });
 }
 
 async function adminRevoke(event) {
@@ -1575,6 +1697,10 @@ export const handler = async event => {
     if (path.endsWith('/admin/licenses') && event.httpMethod === 'GET') return adminListLicenses(event);
     if (path.endsWith('/admin/license/renew') && event.httpMethod === 'POST') return adminRenew(event);
     if (path.endsWith('/admin/license/extend') && event.httpMethod === 'POST') return adminExtend(event);
+    if (path.endsWith('/admin/payments') && event.httpMethod === 'GET') return adminListPayments(event);
+    if (path.endsWith('/admin/payment') && event.httpMethod === 'POST') return adminCreatePayment(event);
+    if (path.endsWith('/admin/payment/confirm') && event.httpMethod === 'POST') return adminSetPayment(event, 'confirm');
+    if (path.endsWith('/admin/payment/cancel') && event.httpMethod === 'POST') return adminSetPayment(event, 'cancel');
     if (path.endsWith('/admin/overview') && event.httpMethod === 'GET') return adminOverview(event);
     if (path.endsWith('/admin/events') && event.httpMethod === 'GET') return adminEvents(event);
     if (path.endsWith('/admin/license/revoke') && event.httpMethod === 'POST') return adminRevoke(event);

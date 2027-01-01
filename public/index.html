@@ -109,14 +109,22 @@
         <div class="page-head"><div><h1>Ativações</h1><p>Emissão de códigos de activação para empresas registadas.</p></div></div>
         <section class="panel"><div class="panel-head"><h2>Gerar novo código</h2></div><div class="grid">
           <div class="field"><label>Empresa</label><select id="activationTenantId" class="control"><option value="">A carregar empresas…</option></select></div>
-          <div class="field"><label>Plano</label><select id="plan" class="control"><option value="QUARTERLY">Trimestral</option><option value="SEMIANNUAL">Semestral</option><option value="ANNUAL" selected>Anual</option></select></div>
+          <div class="field"><label>Pagamento confirmado</label><select id="codePayment" class="control"><option value="">Seleccione a empresa…</option></select></div>
         </div><button class="btn btn-primary" id="codeBtn">Gerar código de activação</button><div id="codeOut" class="fb" role="status" aria-live="polite"></div></section>
       </section>
 
       <section class="section-page" id="page-finance">
         <div class="page-head"><div><h1>Financeiro</h1><p>Receitas próprias da WetoSoft: licenças, renovações e serviços.</p></div></div>
-        <div class="notice">Ainda não existe registo de pagamentos nem preços de planos na base de dados, por isso não são apresentados valores em Kz. Abaixo está o que é real: licenças emitidas por plano. Os pagamentos só serão contabilizados como receita quando houver um registo confirmado.</div>
-        <section class="panel"><div class="panel-head"><h2>Licenças emitidas por plano</h2><span class="pill">Dados reais</span></div><div id="financePlans"></div></section>
+        <div class="stats"><article class="stat"><div class="stat-top"><span>Receita do mês</span><span class="stat-icon">◇</span></div><div class="stat-value" id="fRevM">—</div><div class="stat-note" id="fRevMNote"></div></article><article class="stat"><div class="stat-top"><span>Receita do ano</span><span class="stat-icon">▤</span></div><div class="stat-value" id="fRevY">—</div><div class="stat-note" id="fRevYNote"></div></article><article class="stat"><div class="stat-top"><span>Pagamentos confirmados</span><span class="stat-icon">✓</span></div><div class="stat-value" id="fConf">—</div><div class="stat-note" id="fConfNote"></div></article><article class="stat"><div class="stat-top"><span>Pagamentos pendentes</span><span class="stat-icon">◷</span></div><div class="stat-value" id="fPend">—</div><div class="stat-note" id="fPendNote"></div></article></div>
+        <div class="notice">Só pagamentos confirmados contam como receita. Um pagamento confirmado serve uma única vez, para gerar um código ou para renovar. Bónus e prolongamentos não têm pagamento e nunca entram na receita.</div>
+        <section class="panel"><div class="panel-head"><h2>Registar pagamento</h2></div><div class="grid">
+          <div class="field"><label>Empresa</label><select id="payTenant" class="control"></select></div>
+          <div class="field"><label>Plano</label><select id="payPlan" class="control"><option value="QUARTERLY">Trimestral — 17 100 Kz</option><option value="SEMIANNUAL">Semestral — 32 400 Kz</option><option value="ANNUAL" selected>Anual — 59 800 Kz</option></select></div>
+          <div class="field"><label>Método</label><select id="payMethod" class="control"><option value="TRANSFER">Transferência bancária</option><option value="MULTICAIXA_EXPRESS">Multicaixa Express</option><option value="CASH">Numerário</option><option value="COURTESY">Cortesia / teste (só Super Admin)</option></select></div>
+          <div class="field"><label id="payRefLabel">Referência do comprovativo</label><input id="payRef" placeholder="Nº da transferência ou referência" maxlength="120"></div>
+        </div><label class="subtle" id="payConfirmWrap" style="display:block;margin-top:10px"><input type="checkbox" id="payConfirmNow"> Confirmar já (verifiquei que o dinheiro entrou)</label>
+        <button class="btn btn-primary" id="payBtn" style="margin-top:12px">Registar pagamento</button><div id="payOut" class="fb" role="status" aria-live="polite"></div></section>
+        <section class="panel"><div class="panel-head"><h2>Pagamentos</h2><button class="btn btn-light" id="payRefresh">↻ Actualizar</button></div><div id="payList" class="data-list"></div></section>
       </section>
 
       <section class="section-page" id="page-admins">
@@ -184,6 +192,15 @@ const ERR={
   INVALID_DAYS:'Indique um número de dias entre 1 e 90.',
   BONUS_ALREADY_USED:'Esta licença já recebeu o bónus. Só volta a ter direito depois de uma renovação.',
   LICENSE_CHANGED_RETRY:'A licença mudou entretanto. Actualize e tente de novo.',
+  PAYMENT_REQUIRED:'É necessário um pagamento confirmado.',
+  PAYMENT_NOT_FOUND:'Pagamento não encontrado.',
+  PAYMENT_NOT_CONFIRMED:'O pagamento ainda não foi confirmado por um Super Admin.',
+  PAYMENT_NOT_AVAILABLE:'Este pagamento já foi usado, cancelado ou mudou de estado.',
+  PAYMENT_TENANT_MISMATCH:'Este pagamento pertence a outra empresa.',
+  PAYMENT_PLAN_MISMATCH:'O plano do pagamento não corresponde.',
+  INVALID_METHOD:'Método de pagamento inválido.',
+  INVALID_AMOUNT:'Valor inválido.',
+  REFERENCE_REQUIRED:'Indique a referência do comprovativo.',
   INVALID_LICENSE_ID:'Licença inválida.',
   LICENSE_NOT_FOUND:'Licença não encontrada.',
   LICENSE_ALREADY_REVOKED:'Esta licença já estava revogada.',
@@ -221,6 +238,36 @@ function copyBox(value,label){
 const need=(id,fb,checks)=>{for(const [val,msg] of checks){if(!val){feedback(fb,'err','Falta preencher',msg);return false}}return true};
 const validEmail=v=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 let tenantCache=[];
+const fmtKz=n=>new Intl.NumberFormat('pt-PT').format(n)+' Kz';
+const METHOD={TRANSFER:'Transferência',MULTICAIXA_EXPRESS:'Multicaixa Express',CASH:'Numerário',COURTESY:'Cortesia/teste'};
+const PSTATUS={PENDING:['Pendente','warn'],CONFIRMED:['Confirmado','ok'],USED:['Utilizado',''],CANCELLED:['Cancelado','bad']};
+let payCache=[];
+const payLabel=x=>`${PLAN[x.plan]||x.plan} · ${fmtKz(x.amount_kz)} · ${METHOD[x.method]||x.method}${x.reference?' · '+x.reference:''}`;
+function fillPaymentSelect(sel,tenantId,planFilter){
+  sel.replaceChildren();
+  const list=payCache.filter(x=>x.status==='CONFIRMED'&&x.tenant_id===tenantId&&(!planFilter||x.plan===planFilter));
+  sel.append(new Option(list.length?'Seleccione o pagamento…':'Sem pagamento confirmado por usar',''));
+  for(const x of list)sel.append(new Option(payLabel(x),x.id));
+  if(list.length===1)sel.value=list[0].id;
+}
+async function loadPayments(){
+  const r=await req('admin/payments',{method:'GET'});if(r.status!==200)return;
+  payCache=r.body.items||[];renderPayments();
+  fillPaymentSelect($('codePayment'),$('activationTenantId').value);
+}
+function renderPayments(){
+  const box=$('payList');box.replaceChildren();
+  if(!payCache.length){box.append(el('div','empty-state','Ainda não há pagamentos registados.'));return}
+  for(const x of payCache){
+    const row=el('div','data-row'),i=el('div'),[sl,sc]=PSTATUS[x.status]||[x.status,''];
+    i.append(el('strong',null,x.legal_name+' — '+fmtKz(x.amount_kz)),el('p',null,`${PLAN[x.plan]||x.plan} · ${METHOD[x.method]||x.method}${x.reference?' · '+x.reference:''} · ${fmtDT(x.created_at)}${x.confirmed_by?' · confirmado por '+x.confirmed_by:''}`));
+    const side=el('div','form-actions');side.append(el('span','pill '+sc,sl));
+    if(canManageNow()&&x.status==='PENDING'){const c=el('button','btn btn-primary','Confirmar');c.type='button';c.onclick=async()=>{if(!confirm(`Confirmar que recebeu ${fmtKz(x.amount_kz)} de ${x.legal_name}?`))return;c.disabled=true;const y=await req('admin/payment/confirm',{method:'POST',body:JSON.stringify({paymentId:x.id})});if(y.status!==200)fail('payOut',y);await loadPayments();loadOverview()};side.append(c)}
+    if(canManageNow()&&(x.status==='PENDING'||x.status==='CONFIRMED')){const c=el('button','btn btn-light','Cancelar');c.type='button';c.onclick=async()=>{if(!confirm('Cancelar este pagamento?'))return;const y=await req('admin/payment/cancel',{method:'POST',body:JSON.stringify({paymentId:x.id})});if(y.status!==200)fail('payOut',y);await loadPayments();loadOverview()};side.append(c)}
+    row.append(i,side);box.append(row);
+  }
+}
+
 const canManageNow=()=>['SUPER_ADMIN_PRINCIPAL','SUPER_ADMIN'].includes(currentUser?.role);
 function openChange(row,l,mode){
   const old=row.nextElementSibling;if(old&&old.classList.contains('change-form')){old.remove();return}
@@ -229,8 +276,8 @@ function openChange(row,l,mode){
   const field=(label,node)=>{const w=el('div','field');w.append(el('label',null,label),node);return w};
   let plan,kind,days,reason;
   if(mode==='renew'){
-    plan=el('select','control');for(const [k,v] of Object.entries(PLAN))plan.append(new Option(v,k));plan.value='ANNUAL';g.append(field('Plano a renovar',plan));
-    f.append(el('p','subtle','Soma a duração do plano a partir do fim actual (ou de hoje, se já expirou). O cliente continua com o mesmo dispositivo.'));
+    plan=el('select','control');fillPaymentSelect(plan,l.tenant_id);g.append(field('Pagamento confirmado',plan));
+    f.append(el('p','subtle','Só com pagamento confirmado. Soma a duração do plano pago a partir do fim actual (ou de hoje, se já expirou). Para registar o pagamento, use o menu Financeiro.'));
   }else{
     kind=el('select','control');kind.append(new Option('Bónus de 30 dias (um por licença)','bonus'),new Option('Dias avulso','days'));
     days=el('input');days.type='number';days.min=1;days.max=90;days.value=15;days.disabled=true;
@@ -242,7 +289,9 @@ function openChange(row,l,mode){
   cancel.onclick=()=>f.remove();
   ok.onclick=async()=>{
     let path,body;
-    if(mode==='renew'){path='admin/license/renew';body={licenseId:l.id,planCode:plan.value};if(!confirm(`Renovar a licença de ${l.legal_name} com o plano ${PLAN[plan.value]}?`))return}
+    if(mode==='renew'){
+      const pay=payCache.find(x=>x.id===plan.value);if(!pay){feedbackIn(out,'Seleccione um pagamento confirmado. Se não existir, registe-o no menu Financeiro.');return}
+      path='admin/license/renew';body={licenseId:l.id,planCode:pay.plan,paymentId:pay.id};if(!confirm(`Renovar a licença de ${l.legal_name} com o plano ${PLAN[pay.plan]||pay.plan}?`))return}
     else{
       if(reason.value.trim().length<5){feedbackIn(out,'Indique o motivo (mínimo 5 caracteres).');return}
       path='admin/license/extend';body={licenseId:l.id,reason:reason.value.trim()};
@@ -250,7 +299,7 @@ function openChange(row,l,mode){
       if(!confirm(`Prolongar a licença de ${l.legal_name} ${kind.value==='bonus'?'(bónus de 30 dias)':days.value+' dias'}?`))return;
     }
     ok.disabled=true;const x=await req(path,{method:'POST',body:JSON.stringify(body)});ok.disabled=false;
-    if(x.status===200){feedback('revokeOut','ok',mode==='renew'?'Licença renovada':'Licença prolongada',`${l.legal_name}: nova data de fim ${fmtDate(x.body.expiresAt)}.`);await load();loadOverview();loadHistory()}
+    if(x.status===200){feedback('revokeOut','ok',mode==='renew'?'Licença renovada':'Licença prolongada',`${l.legal_name}: nova data de fim ${fmtDate(x.body.expiresAt)}.`);await load();await loadPayments();loadOverview();loadHistory()}
     else feedbackIn(out,explain(x));
   };
   const act=el('div','form-actions');act.append(ok,cancel);f.append(g,act,out);row.after(f);
@@ -285,9 +334,10 @@ async function loadOverview(){
   $('expiringBox').replaceChildren(el('div','empty-state',t.expiring_30d?t.expiring_30d+' licença(s) expira(m) nos próximos 30 dias.':'Nenhuma licença expira nos próximos 30 dias.'));
   const rl=$('recentList');rl.replaceChildren();
   if(!d.recent.length)rl.append(el('div','empty-state','Sem actividade registada.'));else for(const e of d.recent)rl.append(eventRow(e));
-  const fp=$('financePlans');
-  if(!t.licenses_total)fp.replaceChildren(el('div','empty-state','Ainda não existem licenças emitidas.'));
-  else bars(fp,d.byPlan.map(p=>({label:PLAN[p.plan]||p.name,note:'Total emitidas (todas as situações)',value:p.total})),Math.max(...d.byPlan.map(p=>p.total)));
+  const f=d.finance||{};
+  $('fRevM').textContent=fmtKz(f.revenue_month||0);$('fRevY').textContent=fmtKz(f.revenue_year||0);
+  $('fConf').textContent=f.confirmed||0;$('fConfNote').textContent=(f.available||0)+' por usar';
+  $('fPend').textContent=f.pending||0;$('fPendNote').textContent='a aguardar confirmação';
   const sl=$('settingsList');sl.replaceChildren();
   const envTxt={production:'Produção',testing:'Testes','branch-deploy':'Testes (branch)','deploy-preview':'Pré-visualização',dev:'Desenvolvimento'}[d.system.environment]||d.system.environment;
   for(const [k,v] of [['Versão do servidor',d.system.version],['Ambiente',envTxt],['Sessão',currentUser?`${currentUser.displayName||currentUser.username} — ${ROLE[currentUser.role]||currentUser.role}`:'—'],['Base de dados','Neon Postgres (ligação activa)']]){const row=el('div','data-row'),i=el('div');i.append(el('strong',null,k),el('p',null,v));row.append(i);sl.append(row)}
@@ -305,12 +355,25 @@ function renderTenants(){
     row.append(i,el('span','pill '+(t.status==='ACTIVE'?'ok':'warn'),t.status==='ACTIVE'?'Activa':t.status));box.append(row)}
 }
 $('historyBtn').onclick=loadHistory;
+$('payRefresh').onclick=loadPayments;
+$('activationTenantId').onchange=()=>fillPaymentSelect($('codePayment'),$('activationTenantId').value);
+$('payMethod').onchange=()=>{const c=$('payMethod').value==='COURTESY';$('payRefLabel').textContent=c?'Motivo (obrigatório)':'Referência do comprovativo';$('payRef').placeholder=c?'Ex.: oferta a cliente pontual':'Nº da transferência ou referência'};
+$('payBtn').onclick=async()=>{
+  const tenantId=$('payTenant').value,planCode=$('payPlan').value,method=$('payMethod').value,reference=$('payRef').value.trim();
+  if(!need(0||1,'payOut',[[tenantId,'Seleccione a empresa.'],[reference.length>=(method==='COURTESY'?5:3),method==='COURTESY'?'Indique o motivo da cortesia (mínimo 5 caracteres).':'Indique a referência do comprovativo.']]))return;
+  const confirmNow=canManageNow()&&($('payConfirmNow').checked||method==='COURTESY');
+  const b=$('payBtn');b.disabled=true;
+  const r=await req('admin/payment',{method:'POST',body:JSON.stringify({tenantId,planCode,method,reference,confirm:confirmNow})});b.disabled=false;
+  if(r.status!==201)return fail('payOut',r);
+  feedback('payOut','ok',r.body.status==='CONFIRMED'?'Pagamento registado e confirmado':'Pagamento registado','Valor: '+fmtKz(r.body.amountKz)+(r.body.status==='PENDING'?'. Um Super Admin tem de o confirmar antes de gerar código ou renovar.':'. Já pode gerar o código ou renovar a licença.'));
+  $('payRef').value='';await loadPayments();loadOverview();loadHistory();
+};
 
 async function loadTenants(){
   const r=await req('admin/tenants',{method:'GET'}),sel=$('activationTenantId'),prev=sel.value;
   sel.replaceChildren();
   if(r.status!==200){sel.append(new Option('Não foi possível carregar as empresas',''));return}
-  tenantCache=r.body.items||[];renderTenants();
+  tenantCache=r.body.items||[];renderTenants();{const ps=$('payTenant'),pv=ps.value;ps.replaceChildren();for(const t of tenantCache)if(t.status==='ACTIVE')ps.append(new Option(t.legal_name,t.id));if(pv)ps.value=pv}
   sel.append(new Option(tenantCache.length?'Selecione a empresa…':'Ainda não há empresas registadas',''));
   for(const t of tenantCache)if(t.status==='ACTIVE')sel.append(new Option(t.legal_name+(t.nif?' — NIF '+t.nif:''),t.id));
   if(prev)sel.value=prev;
@@ -332,6 +395,8 @@ function setWho(user){
   $('newRole').disabled=user.role!=='SUPER_ADMIN_PRINCIPAL';
   if(user.role!=='SUPER_ADMIN_PRINCIPAL')$('newRole').value='ADMIN';
   $('nav-admins').classList.toggle('hidden',!canManage);
+  $('payConfirmWrap').style.display=canManage?'block':'none';
+  for(const o of $('payMethod').options)if(o.value==='COURTESY')o.disabled=!canManage;
 }
 async function bootstrapStatus(){
   const r=await req('admin/bootstrap-status',{method:'GET'});
@@ -343,7 +408,7 @@ async function restoreSession(){
   if(r.status===200&&r.body.user){
     authenticated=true;setWho(r.body.user);
     if(r.body.user.mustChangePassword){$('forcePassword').classList.remove('hidden');$('login').classList.add('hidden');return true}
-    $('forcePassword').classList.add('hidden');show(true);await load();await loadTenants();loadOverview();loadHistory();if(['SUPER_ADMIN_PRINCIPAL','SUPER_ADMIN'].includes(r.body.user.role))await loadAdmins();return true;
+    $('forcePassword').classList.add('hidden');show(true);await load();await loadTenants();loadOverview();loadHistory();loadPayments();if(['SUPER_ADMIN_PRINCIPAL','SUPER_ADMIN'].includes(r.body.user.role))await loadAdmins();return true;
   }
   authenticated=false;show(false);return false;
 }
@@ -357,7 +422,7 @@ async function bootstrap(){
 async function login(){
   const username=$('user').value.trim(),password=$('pass').value;
   const r=await req('auth/login',{method:'POST',body:JSON.stringify({username,password})});$('pass').value='';
-  if(r.status===200){authenticated=true;setWho(r.body.user);if(r.body.user.mustChangePassword){$('forcePassword').classList.remove('hidden');$('login').classList.add('hidden');$('currentPassword').value=password;return}$('forcePassword').classList.add('hidden');show(true);await load();await loadTenants();loadOverview();loadHistory();if(['SUPER_ADMIN_PRINCIPAL','SUPER_ADMIN'].includes(r.body.user.role))await loadAdmins()}
+  if(r.status===200){authenticated=true;setWho(r.body.user);if(r.body.user.mustChangePassword){$('forcePassword').classList.remove('hidden');$('login').classList.add('hidden');$('currentPassword').value=password;return}$('forcePassword').classList.add('hidden');show(true);await load();await loadTenants();loadOverview();loadHistory();loadPayments();if(['SUPER_ADMIN_PRINCIPAL','SUPER_ADMIN'].includes(r.body.user.role))await loadAdmins()}
   else fail('loginOut',r);
 }
 async function load(){
@@ -417,15 +482,16 @@ $('tenantBtn').onclick=async()=>{
   await loadTenants();$('activationTenantId').value=r.body.id;
 };
 $('codeBtn').onclick=async()=>{
-  const tenantId=$('activationTenantId').value,plan=$('plan').value;
-  if(!need(0||1,'codeOut',[[tenantId,'Selecione a empresa para a qual o código será emitido.']]))return;
+  const tenantId=$('activationTenantId').value,paymentId=$('codePayment').value;
+  if(!need(0||1,'codeOut',[[tenantId,'Selecione a empresa para a qual o código será emitido.'],[paymentId,'Esta empresa não tem nenhum pagamento confirmado por usar. Registe e confirme o pagamento no menu Financeiro.']]))return;
+  const pay=payCache.find(x=>x.id===paymentId),plan=pay?pay.plan:'';
   const b=$('codeBtn');b.disabled=true;
-  const r=await req('admin/activation-code',{method:'POST',body:JSON.stringify({tenantId,planCode:plan})});b.disabled=false;
+  const r=await req('admin/activation-code',{method:'POST',body:JSON.stringify({tenantId,planCode:plan,paymentId})});b.disabled=false;
   if(r.status!==201&&r.status!==200)return fail('codeOut',r);
   const t=tenantCache.find(x=>x.id===tenantId);
   feedback('codeOut','ok','Código de ativação gerado','Entregue este código à empresa. Só pode ser usado uma vez, numa única instalação.',
     [['Empresa',t?t.legal_name:'—'],['Plano',PLAN[plan]||plan],['Válido até',fmtDate(r.body.expiresAt)]],copyBox(r.body.activationCode,'Copiar código'));
-  await load();loadOverview();loadHistory();
+  await load();await loadPayments();loadOverview();loadHistory();
 };
 $('refreshBtn').onclick=load;$('dashboardRefresh').onclick=()=>{load();loadOverview()};
 $('createAdminBtn').onclick=async()=>{
